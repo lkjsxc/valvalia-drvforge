@@ -1,0 +1,159 @@
+#!/usr/bin/env python3
+"""Check the package graph, then run it in a separate Nix store for each engine."""
+import hashlib
+import json
+import os
+from pathlib import Path
+import platform
+import subprocess
+import tempfile
+import urllib.request
+import uuid
+
+ROOT = Path(__file__).resolve().parent
+LOCK = json.loads((ROOT / "inputs.json").read_text())
+ENGINES = ("interpreter", "native")
+NAMES = ("wrapper", "greeting", "generation")
+
+
+def verify(data, digest, label):
+    actual = hashlib.sha256(data).hexdigest()
+    if actual != digest:
+        raise ValueError(f"{label} digest {actual}, expected {digest}")
+
+
+def prepare(folder):
+    if platform.system() != "Linux" or platform.machine() != "x86_64":
+        raise SystemExit("This check requires x86-64 Linux")
+    compiler = os.environ.get("VALVALIA_COMPILER")
+    if not compiler:
+        raise SystemExit("Set VALVALIA_COMPILER to the executable described in README.md")
+    compiler = Path(compiler).resolve()
+    verify(compiler.read_bytes(), LOCK["compiler_sha256"], LOCK["compiler_commit"])
+    revision = LOCK["writer_commit"]
+    repo = os.environ.get("VALVALIA_REPO")
+    for name, digest in LOCK["writer_sha256"].items():
+        source = f"examples/programs/drvforge/{name}"
+        if repo:
+            data = subprocess.check_output(
+                ["git", "-C", repo, "show", f"{revision}:{source}"], timeout=30)
+        else:
+            url = f"https://raw.githubusercontent.com/lkjsxc/valvalia/{revision}/{source}"
+            with urllib.request.urlopen(url, timeout=30) as response:
+                data = response.read()
+        verify(data, digest, name)
+        (folder / name).write_bytes(data)
+    return compiler
+
+
+def check_selection(compiler, source):
+    good = (ROOT / "generation.vva").read_text()
+    source.write_text(good)
+    cmd = [compiler, "check", source]
+    subprocess.run(cmd, timeout=45, check=True)
+    if good.count("service.out") != 1:
+        raise ValueError("expected one service output selection")
+    source.write_text(good.replace("service.out", "service.dev"))
+    bad = subprocess.run(cmd, timeout=45, capture_output=True, text=True)
+    source.write_text(good)
+    reason = "generation.vva:20:31: E_TYPE unknown field"
+    if bad.returncode != 1 or reason not in bad.stderr + bad.stdout:
+        raise AssertionError((bad.returncode, bad.stderr, bad.stdout))
+    print(f"service.dev refused at {reason}", flush=True)
+
+
+def nix(script, *args):
+    name = "generation-" + uuid.uuid4().hex
+    command = ["docker", "run", "--rm", "--name", name, "--network=none",
+               "--cap-drop=ALL", "--security-opt=no-new-privileges", "--cpus=1",
+               "-e", "NIX_CONFIG=build-users-group =\nsandbox = false\nsubstituters =\nmax-jobs = 1",
+               "--entrypoint", "/bin/sh", LOCK["nix_image"], "-eu", "-c", script, "test", *args]
+    try:
+        return subprocess.check_output(command, timeout=120)
+    except (subprocess.TimeoutExpired, KeyboardInterrupt):
+        subprocess.run(["docker", "rm", "-f", name], timeout=15)
+        raise
+
+
+def reference():
+    raw = nix(r"""
+        paths=$(nix-instantiate -E "$1")
+        for drv in $paths; do
+            echo "$drv"
+            cat "$drv"
+            printf '\000'
+        done
+    """, (ROOT / "generation.nix").read_text())
+    expected = {}
+    for record in raw.split(b"\0")[:-1]:
+        path, body = record.split(b"\n", 1)
+        expected[Path(path.decode()).name] = body
+    if len(expected) != 3:
+        raise AssertionError("expected three distinct Nix derivations")
+    return expected
+
+
+def realise(files):
+    # The graph is fixed. Each successive node depends on all preceding nodes.
+    args = []
+    earlier = []
+    for name in NAMES:
+        path, = [p for p in files if p.endswith(f"-{name}.drv")]
+        target = "/nix/store/" + path
+        registration = "\n".join([target, "", str(len(earlier)), *earlier, ""])
+        args.extend([target, files[path].decode(), registration])
+        earlier.append(target)
+    result = nix(r"""
+        wrapper=$1
+        service=$4
+        generation=$7
+        while test "$#" -gt 0; do
+            test ! -e "$1"
+            printf %s "$2" > "$1"
+            printf %s "$3" >> /tmp/register
+            shift 3
+        done
+        nix-store --register-validity < /tmp/register
+        manifest=$(nix-store --realise "$generation")
+        { read -r shell; read -r script; } < "$manifest"
+        test "$shell" = "$(nix-store -q --outputs "$wrapper")"
+        test "$script" = "$(nix-store -q --outputs "$service")"
+        "$shell" "$script"
+    """, *args)
+    if result != b"hello from ValvaliaOS\n":
+        raise AssertionError(result)
+    return result.decode().strip()
+
+
+def main():
+    target = ROOT / "target"
+    target.mkdir(exist_ok=True)
+    count = 0
+    try:
+        with tempfile.TemporaryDirectory(dir=target) as work:
+            folder = Path(work)
+            compiler = prepare(folder)
+            source = folder / "generation.vva"
+            check_selection(compiler, source)
+            expected = reference()
+            for engine in ENGINES:
+                output = folder / engine
+                output.mkdir()
+                subprocess.run([compiler, "run", source, "--engine", engine,
+                                "--grant", f"files={output}"], check=True, timeout=120)
+                files = {p.name: p.read_bytes() for p in output.iterdir()}
+                if files.keys() != expected.keys():
+                    raise AssertionError(files.keys() ^ expected.keys())
+                for name, body in files.items():
+                    if expected[name] != body:
+                        raise AssertionError(f"derivation bytes differ for {name}")
+                greeting = realise(files)
+                print(f"{engine} matched all three files and ran the service. {greeting}")
+                count += 1
+    finally:
+        status = "complete" if count == len(ENGINES) else "failed (see error)"
+        print(f"Linux generation check, {count}/{len(ENGINES)} engines, {status}")
+
+
+if __name__ == "__main__":
+    main()

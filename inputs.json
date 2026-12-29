@@ -1,0 +1,11 @@
+{
+  "compiler_commit": "87425776e8f31e7b61490e3d5f399c068014e1be",
+  "compiler_sha256": "35610f67629d45ddb4c287f54d872ad4c7d62f2318a055357ce6028e2a0570f8",
+  "writer_commit": "96045224164a422c8384d2a8483421c093fe3fe9",
+  "writer_sha256": {
+    "fixed.vva": "c5f96a710cc8a62067db2c17cbc2cfa6896ac4a99578c5deafb77e72f26d2913",
+    "forge.vva": "76235a6bc60e9239c583e87bbae117da51a8de55cc275e807fdae92b8580f5c8",
+    "path.vva": "6ac2ee3b3c2031f9d369222ed50ec5be0b184d364257c525c80f0751b4784ac8"
+  },
+  "nix_image": "nixos/nix@sha256:4bfe741027f0bfbef745862cbf3b5f424ee99801c04138146c0000a28759636d"
+}

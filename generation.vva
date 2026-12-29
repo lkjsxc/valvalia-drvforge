@@ -1,0 +1,21 @@
+mod fixed;
+mod forge;
+mod path;
+
+fn generation(wrapper: &forge::Output, service: &forge::Output) -> forge::Recipe {
+    let mut script = forge::literal("printf '%s\\n' ");
+    script.use_output(wrapper);
+    script.push(" ");
+    script.use_output(service);
+    script.push(" > \"$out\"");
+    forge::shell("generation", "").script(script)
+}
+
+pub fn main(mut files: Directory) {
+    let wrapper = forge::shell("wrapper",
+        "printf '#!/bin/sh\nexec /bin/sh \"$@\"\n' > \"$out\"; /root/.nix-profile/bin/chmod +x \"$out\"")
+        .write(&mut files);
+    let service = forge::shell("greeting", "echo 'echo hello from ValvaliaOS' > \"$out\"")
+        .write_using(&mut files, &wrapper.out);
+    generation(&wrapper.out, &service.out).write(&mut files);
+}
