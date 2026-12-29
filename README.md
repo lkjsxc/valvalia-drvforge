@@ -1,13 +1,11 @@
 # Drv Forge experiment
 
 This experiment uses valvalia to write Nix build files (`.drv`) on
-x86-64 Linux. It is not part of [ValvaliaOS](https://github.com/lkjsxc/valvaliaos).
+x86-64 Linux. It is independent of ValvaliaOS.
 
-The [original experiment](https://github.com/lkjsxc/valvaliaos/commit/3254dfafd61fbf5fa135e60971c3189b9494a16d)
-builds a two-line generation manifest. The first line names a shell wrapper
-in the Nix store. The second names a service script to run with that wrapper.
-The test keeps the original greeting, `hello from ValvaliaOS`, so the files
-and their store paths stay unchanged.
+The test builds a two-line generation manifest. The first line names a
+shell wrapper in the Nix store. The second names a service script to run
+with that wrapper. The script prints a greeting and exits.
 
 [The valvalia description](generation.vva) passes typed output handles
 to the generation. Drv Forge records the dependencies when it inserts
